@@ -1,0 +1,13 @@
+{
+  "name": "browser-handoff",
+  "private": true,
+  "type": "module",
+  "exports": "./handoff.mjs",
+  "scripts": {
+    "demo": "node demo.mjs",
+    "test": "node --test"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.1"
+  }
+}

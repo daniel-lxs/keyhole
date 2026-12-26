@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Browser handoff</title>
+<style>
+  :root { font: 17px system-ui, sans-serif; color: #142723; background: #f3f6f5 }
+  body { max-width: 440px; margin: auto; padding: max(48px, 15svh) 24px 32px; text-align: center }
+  header { color: #457069; font-weight: 550; overflow-wrap: anywhere }
+  h1 { margin: 12px 0 32px; letter-spacing: -.04em; font-size: 1.8rem }
+  button { cursor: pointer; font: inherit; color: inherit; background: none; border: 0; min-height: 48px; touch-action: manipulation }
+  #control { background: white; padding: 18px; max-width: 100%; border-radius: 16px; box-shadow: 0 2px 5px #13383112, 0 12px 32px #1338310d }
+  #control:active { transform: scale(.97) }
+  img { display: block; min-width: 44px; max-width: 100%; pointer-events: none }
+  #end { margin: 32px auto 0; font-size: .9rem; text-decoration: underline; text-underline-offset: 4px }
+  @media (prefers-color-scheme: dark) { :root { color: #eff7f5; background: #102220 } header { color: #92cfbd } }
+</style>
+<header></header>
+<h1 role="status">Opening…</h1>
+<div><button id="control" hidden><img alt="Tap to confirm" draggable="false"></button></div>
+<button id="end" hidden>End handoff</button>
+<script type="module">
+  const site = document.querySelector("header"), title = document.querySelector("h1");
+  const control = document.querySelector("#control"), image = document.querySelector("img"), end = document.querySelector("#end");
+  const stop = new AbortController();
+  let invite = location.hash.slice(1), timer;
+  history.replaceState(null, "", "/");
+  function clear() {
+    control.hidden = true;
+    control.onclick = null;
+    image.removeAttribute("src");
+  }
+  function close(done = false) {
+    if (stop.signal.aborted) return;
+    stop.abort();
+    clearTimeout(timer);
+    clear();
+    end.hidden = true;
+    site.textContent = invite = "";
+    title.textContent = done ? "Step complete" : "This link is closed";
+  }
+  end.onclick = () => close();
+  addEventListener("pagehide", () => close());
+  const post = (path, key) => fetch(path, { method: "POST", headers: { "X-Handoff": key }, signal: stop.signal });
+  async function view() {
+    if (!invite) return;
+    while (document.hidden) await new Promise(resolve => document.addEventListener("visibilitychange", resolve, { once: true }));
+    const response = await post("/view", invite);
+    invite = "";
+    if (!response.ok) return;
+    end.hidden = false;
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "", attempted = false;
+    while (true) {
+      const part = await reader.read();
+      if (part.done) return;
+      buffer += part.value;
+      let boundary;
+      while ((boundary = buffer.indexOf("\n")) >= 0) {
+        const frame = JSON.parse(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 1);
+        if (frame.done) return true;
+        timer ??= setTimeout(close, frame.remaining);
+        image.src = "data:image/png;base64," + frame.png;
+        await image.decode();
+        stop.signal.throwIfAborted();
+        site.textContent = frame.site;
+        title.textContent = attempted ? "Control changed. Tap again" : "Tap to confirm";
+        control.hidden = false;
+        control.onclick = async () => {
+          attempted = true;
+          clear();
+          title.textContent = "Checking…";
+          const result = await post("/tap", frame.key).catch(() => null);
+          if (!result?.ok) close();
+        };
+      }
+    }
+  }
+  view().then(close, () => close());
+</script>
+</html>
