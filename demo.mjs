@@ -3,13 +3,18 @@ import { handoff } from "./handoff.mjs";
 
 const browser = await chromium.launch({ channel: "chrome" });
 try {
-  const page = await browser.newPage();
-  await page.goto("https://www.selenium.dev/selenium/web/web-form.html");
-  const box = page.getByRole("checkbox", { name: "Default checkbox" });
-  await handoff(page.locator("label").filter({ has: box }), () => box.isChecked());
-  await page.getByRole("button", { name: "Submit" }).click();
-  await page.getByText("Received!").waitFor();
-  console.log("Checkbox confirmed. The agent submitted the test form and saw the receipt.");
+  const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
+  await page.goto("https://demo.playwright.dev/todomvc/");
+  const list = page.locator(".todoapp");
+  const input = list.getByPlaceholder("What needs to be done?");
+  await input.fill("Pick up coffee");
+  await input.press("Enter");
+  console.log("Add tasks with Enter. Check them off, then clear the list to finish.");
+  await handoff(list, async (event, close) => {
+    console.log(event.type);
+    if (event.type === "click" && !await list.locator(".todo-list li").count()) close();
+  });
+  console.log("The list is empty. The agent closed the connection and resumed.");
 } finally {
   await browser.close();
 }
