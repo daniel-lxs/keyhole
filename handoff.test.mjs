@@ -82,7 +82,12 @@ test("the person can reconnect, type anywhere, scroll, drag and follow a new tab
   const tab = await browser.newPage({ viewport: { width: 390, height: 600 } });
   const phone = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
   phone.setDefaultTimeout(6000);
-  await tab.goto("https://www.selenium.dev/selenium/web/web-form.html");
+  await tab.route("https://keyhole.test/form", route => route.fulfill({ contentType: "text/html", body: `<!doctype html>
+    <form style="display:grid;gap:1000px;padding:120px 16px;font:16px system-ui">
+      <label>Text input <input id="my-text-id"></label>
+      <label>Example range <input type="range" min="0" max="10" value="5" style="width:100%"></label>
+    </form>` }));
+  await tab.goto("https://keyhole.test/form");
   const input = tab.getByLabel("Text input");
   const image = phone.locator("img");
   const tap = async (page, locator) => {
