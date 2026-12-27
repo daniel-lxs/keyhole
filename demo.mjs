@@ -12,7 +12,7 @@ try {
   await handoff(page, async event => {
     console.log(event.type);
     if (event.type === "click" && !await page.locator(".todo-list li").count()) {
-      console.log("The list is empty. Keep going if you like. The session closes after 5 minutes without a tap.");
+      console.log("The list is empty. Keep going if you like. The session closes 2 minutes after you leave the page.");
     }
   });
   console.log("You stopped using the session. The agent resumed.");

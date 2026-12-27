@@ -32,6 +32,8 @@ if (!await recorded.isVisible()) {
 
 ## Resume the task
 
-Keyhole already applies every action in the tab. Never replay it from an event. Watch the page for the success condition and report it as soon as you see it, in a place you are already watching, such as a log line you wait for. Do not close the session when the condition passes: the person may still be finishing, for example a captcha's image challenge. The session closes by itself 5 minutes after the person leaves the page, switches apps or locks the phone, and `handoff` then resolves. Do not act in the tab until it does.
+Keyhole already applies every action in the tab. Never replay it from an event. Watch the page for the success condition and report it as soon as you see it, in a place you are already watching, such as a log line you wait for. Do not close the session when the condition passes: the person may still be finishing, for example a captcha's image challenge. The session closes by itself 2 minutes after the person leaves the page, switches apps or locks the phone, and `handoff` then resolves. Do not act in the tab until it does.
+
+When the person tells you they are done, take over right away instead of waiting: send `SIGUSR2` to the script's own process with `kill -USR2 PID`. The session closes, the phone shows that it ended and `handoff` resolves. Do this only on the person's word, never because the success condition passed.
 
 If delivery fails or the task is cancelled, inspect the tab before offering a new link. A submitted action may already have succeeded. Never repeat a purchase or approval to check whether it worked.

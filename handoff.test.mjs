@@ -10,7 +10,7 @@ test("a cancelled request never offers a link", async () => {
   await assert.rejects(handoff(null, assert.fail, { signal: AbortSignal.abort(), showLink: assert.fail }), { name: "AbortError" });
 });
 
-test("the session stays usable after the agent sees the result, and closes 5 minutes after the person leaves", async t => {
+test("the session stays usable after the agent sees the result, and closes 2 minutes after the person leaves", async t => {
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
   const tab = await browser.newPage();
@@ -50,9 +50,29 @@ test("the session stays usable after the agent sees the result, and closes 5 min
   assert.equal(await state(), "open");
   await phone.goto("about:blank");
   assert.equal(await state(), "open");
-  mock.timers.tick(5 * 60_000);
+  mock.timers.tick(2 * 60_000);
   assert.equal(await state(), "closed");
   assert(!routed(port));
+});
+
+test("the agent takes over at once when the person says they are done", async t => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const tab = await browser.newPage();
+  const phone = await browser.newPage();
+  let port;
+  await handoff(tab, assert.fail, {
+    signal: AbortSignal.timeout(30_000),
+    async showLink(url) {
+      port = new URL(url).port;
+      await phone.goto(url);
+      await phone.locator("img").waitFor();
+      process.report.reportOnSignal = false;
+      process.kill(process.pid, "SIGUSR2");
+    },
+  });
+  assert(!routed(port));
+  await phone.getByText("This session is closed.").waitFor();
 });
 
 test("the person can reconnect, type anywhere, scroll, drag and follow a new tab", async t => {

@@ -8,7 +8,9 @@ import { promisify } from "node:util";
 
 const phone = readFileSync(new URL("phone.html", import.meta.url));
 const secret = () => randomBytes(32).toString("base64url");
-const unopened = 30 * 60_000, idle = 5 * 60_000;
+const unopened = 30 * 60_000, idle = 2 * 60_000;
+const sessions = new Set();
+process.on("SIGUSR2", () => sessions.forEach(end => end()));
 
 export async function handoff(page, onEvent, { showLink = url => console.log(url), signal } = {}) {
   signal?.throwIfAborted();
@@ -185,6 +187,7 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     route = spawn("tailscale", ["serve", "--https=" + port, "http://127.0.0.1:" + port], { stdio: ["ignore", "pipe", "ignore"] });
     exited = once(route, "close").then(() => fail(new Error("Tailscale Serve stopped.")));
     process.on("exit", closeRoute);
+    sessions.add(end);
     for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.on(event, interrupt);
     try {
       await Promise.race([watch(), publish(), stopped]);
@@ -202,6 +205,7 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     closeRoute();
     await exited;
     process.off("exit", closeRoute);
+    sessions.delete(end);
     for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.off(event, interrupt);
     for (const p of pages) p.off("popup", follow);
   }
