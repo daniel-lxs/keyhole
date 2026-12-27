@@ -25,10 +25,10 @@ const panel = page.getByRole("group", { name: "Attendance" });
 const recorded = page.getByText("Attendance recorded", { exact: true });
 let watching = false;
 if (!await recorded.isVisible()) {
-  await handoff(panel, async (event, close) => {
+  await handoff(panel, async (event, close, lifetime) => {
     if (watching || (event.type !== "click" && event.text !== "\n")) return;
     watching = true;
-    await recorded.waitFor({ state: "visible", timeout: 0 });
+    await recorded.waitFor({ state: "visible", timeout: 0, signal: lifetime });
     close();
   }, { showLink: (url, lifetime) => sendPrivately(url, lifetime), signal });
 }
@@ -36,6 +36,6 @@ if (!await recorded.isVisible()) {
 
 ## Resume the task
 
-Keyhole already applies the action in the tab. Never replay it from the event. Clicks carry coordinates relative to the shared area. Input carries inserted text, Backspace or Enter. The phone stays usable while an async check runs. A tap alone cannot confirm success. Check the actual result, call `close()` and resume the original task only after the handoff resolves. A return value does not close the connection.
+Keyhole already applies the action in the tab. Never replay it from the event. Clicks carry coordinates relative to the shared area. Input carries inserted text, Backspace or Enter. The phone stays usable while an async check runs. Pass the handoff lifetime to the check so it stops on disconnect. A tap alone cannot confirm success. Check the actual result, call `close()` and resume the original task only after the handoff resolves. A return value does not close the connection.
 
 If the phone leaves, delivery fails or the task is cancelled, inspect the tab before offering a new link. A submitted action may already have succeeded. Never repeat a purchase or approval to check whether it worked.

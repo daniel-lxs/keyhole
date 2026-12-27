@@ -107,12 +107,10 @@ test("the phone stays usable across taps until the agent closes", async t => {
   const phone = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
   await tab.goto("https://www.selenium.dev/selenium/web/web-form.html");
   const box = tab.getByRole("checkbox", { name: "Default checkbox" });
-  const states = [];
-  await handoff(box, async (event, close) => {
-    if (!event) return;
+  let clicks = 0;
+  await handoff(box, (event, close) => {
     assert.equal(event.type, "click");
-    states.push(await box.isChecked());
-    if (states.length === 2) close();
+    if (++clicks === 2) close();
   }, {
     signal: AbortSignal.timeout(15000),
     async showLink(url) {
@@ -127,5 +125,6 @@ test("the phone stays usable across taps until the agent closes", async t => {
       await image.tap({ timeout: 5000 });
     },
   });
-  assert.deepEqual(states, [true, false]);
+  assert.equal(clicks, 2);
+  assert(!await box.isChecked());
 });

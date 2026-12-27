@@ -16,8 +16,8 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
   const stop = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
   const stopped = once(lifetime, "abort");
-  const complete = Symbol();
-  const close = () => stop.abort(complete);
+  const complete = Promise.withResolvers();
+  const close = () => complete.resolve();
   const cancel = () => stop.abort(new Error("Handoff disconnected."));
   const fail = error => stop.abort(error);
   let timer, expires;
@@ -134,7 +134,7 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
           pending = undefined;
           res.writeHead(event ? 204 : 409).end();
           lifetime.throwIfAborted();
-          if (event) Promise.resolve(onEvent(event, close)).catch(fail);
+          if (event) Promise.resolve(onEvent(event, close, lifetime)).catch(fail);
         }
         lifetime.throwIfAborted();
         await capture();
@@ -182,8 +182,8 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
     exited = once(route, "close").then(cancel, cancel);
     process.on("exit", closeRoute);
     for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.on(event, cancel);
-    await Promise.race([watch(), publish(), stopped]);
-    if (lifetime.reason !== complete) lifetime.throwIfAborted();
+    await Promise.race([watch(), publish(), stopped, complete.promise]);
+    lifetime.throwIfAborted();
   } finally {
     cancel();
     wake?.();
