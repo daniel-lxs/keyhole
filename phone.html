@@ -31,6 +31,9 @@
     const box = view.getBoundingClientRect(), scale = frame.width / box.width;
     return { x: (clientX - box.x) * scale, y: (clientY - box.y) * scale, scale };
   }
+  function seen(key, seq, stream) {
+    fetch("/seen?" + seq, { method: "POST", headers: { "X-Handoff": key } }).catch(() => events === stream && setTimeout(seen, 500, key, seq, stream));
+  }
   function openKeyboard() {
     keyboard.value = " ";
     keyboard.focus({ preventScroll: true });
@@ -81,7 +84,7 @@
   async function draw() {
     drawing = true;
     while (latest) {
-      const next = JSON.parse(latest), stream = events;
+      const next = latest, stream = events;
       latest = undefined;
       const decoded = new Image();
       decoded.src = "data:image/jpeg;base64," + next.image;
@@ -103,7 +106,8 @@
       lost = undefined;
     };
     events.onmessage = message => {
-      latest = message.data;
+      latest = JSON.parse(message.data);
+      seen(latest.key, latest.seq, events);
       if (!drawing) draw();
     };
     events.addEventListener("moved", () => finish("This session is open on another screen."));

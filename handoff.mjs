@@ -77,6 +77,10 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
       return wake?.();
     }
     if (req.method !== "POST" || h.origin !== "https://" + host) return res.writeHead(403).end();
+    if (req.url.startsWith("/seen?") && viewer && h["x-handoff"] === key) {
+      if (screencast?.viewer === viewer) screencast.show(+req.url.slice(6));
+      return res.writeHead(204).end();
+    }
     if (req.url === "/event" && viewer && h["x-handoff"] === key) {
       return receive(req, res).catch(() => res.writeHead(400).end());
     }
@@ -96,17 +100,19 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     const old = screencast, target = page, out = viewer;
     const session = out && await target.context().newCDPSession(target);
     old?.session.detach().catch(() => {});
-    screencast = session && !lifetime.aborted && { page: target, viewer: out, session };
+    let sent = 0, seen = 0, chrome;
+    const show = n => {
+      for (; seen < Math.min(n, sent); seen++) session.send("Page.screencastFrameAck", { sessionId: chrome }).catch(() => {});
+    };
+    screencast = session && !lifetime.aborted && { page: target, viewer: out, session, show };
     if (!screencast) return session?.detach().catch(() => {});
     session.on("Page.screencastFrame", async ({ data, metadata, sessionId }) => {
       const out = screencast?.session === session && screencast.viewer;
       if (out !== viewer || out.writableEnded) return;
       const { width, height } = target.viewportSize() ?? { width: metadata.deviceWidth, height: metadata.deviceHeight };
-      const frame = { width, height, fields: await fields(), key, frameWidth: metadata.deviceWidth, image: data };
+      chrome = sessionId;
+      const frame = { width, height, fields: await fields(), key, seq: ++sent, frameWidth: metadata.deviceWidth, image: data };
       out.write("data: " + JSON.stringify(frame) + "\n\n");
-      const ack = () => session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-      if (out.writableNeedDrain) out.once("drain", ack);
-      else ack();
     });
     await target.bringToFront();
     await session.send("Page.startScreencast", { format: "jpeg", quality: 80 });

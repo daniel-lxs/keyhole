@@ -158,3 +158,38 @@ test("the person can reconnect, type anywhere, scroll, drag and follow a new tab
   await phone.getByText("This session is closed.").waitFor();
   assert.deepEqual(events.map(e => e.type === "input" ? e.text : e.type), ["click", "tea", "\b", "st", "click", "click", "click", "!", "scroll", "drag"]);
 });
+
+test("a phone on a slow link sees its tap within 3 seconds while the page animates", async t => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const tab = await browser.newPage({ viewport: { width: 390, height: 760 } });
+  const phone = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+  await tab.setContent(`<body style="margin:0;padding-left:30px;height:100vh;background:red" onclick="this.style.background='blue'">
+    <div style="width:200px;height:200px;margin:auto;background:linear-gradient(45deg,#08f,#f80);animation:s 1s linear infinite"></div>
+    <p>${"Text that keeps each frame as large as a real page. ".repeat(80)}</p>
+    <style>@keyframes s { to { transform: rotate(1turn) } }</style>`);
+  const cdp = await phone.context().newCDPSession(phone);
+  await cdp.send("Network.enable");
+  await cdp.send("Network.emulateNetworkConditions", { offline: false, latency: 40, downloadThroughput: 3e6 / 8, uploadThroughput: 3e6 / 8 });
+  let elapsed;
+  await handoff(tab, () => {}, {
+    signal: AbortSignal.timeout(60_000),
+    async showLink(url) {
+      await phone.goto(url);
+      await phone.locator("img").waitFor();
+      await phone.waitForTimeout(3000);
+      const start = Date.now();
+      await phone.locator("img").tap({ position: { x: 10, y: 400 } });
+      await phone.waitForFunction(() => {
+        const canvas = new OffscreenCanvas(1, 1).getContext("2d");
+        canvas.drawImage(document.images[0], 10, 400, 1, 1, 0, 0, 1, 1);
+        const [red, , blue] = canvas.getImageData(0, 0, 1, 1).data;
+        return blue > red;
+      }, null, { timeout: 40_000, polling: "raf" });
+      elapsed = Date.now() - start;
+      process.report.reportOnSignal = false;
+      process.kill(process.pid, "SIGUSR2");
+    },
+  });
+  assert(elapsed < 3000, `The tap showed after ${elapsed} ms`);
+});
