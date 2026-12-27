@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { get } from "node:https";
 import { mock, test } from "node:test";
 import { chromium } from "playwright-core";
 import { handoff } from "./handoff.mjs";
@@ -192,4 +193,40 @@ test("a phone on a slow link sees its tap within 3 seconds while the page animat
     },
   });
   assert(elapsed < 3000, `The tap showed after ${elapsed} ms`);
+});
+
+test("moving the session off a screen that has stopped reading keeps it running", async t => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const tab = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  const screen = await browser.newPage();
+  await tab.setContent(`<div style="width:300px;height:300px;background:linear-gradient(45deg,#08f,#f80,#0c4);animation:s 1s linear infinite"></div>
+    <p>${"Text that keeps each frame as large as a real page. ".repeat(300)}</p>
+    <style>@keyframes s { to { transform: rotate(1turn) } }</style>
+    <script>setInterval(() => { const end = performance.now() + 100; while (performance.now() < end); }, 120)</script>`);
+  await handoff(tab, () => {}, {
+    signal: AbortSignal.timeout(60_000),
+    async showLink(url) {
+      const { origin, hash } = new URL(url);
+      const stalled = await new Promise((resolve, reject) => get(origin + "/view?" + hash.slice(1), res => {
+        let text = "";
+        res.setEncoding("utf8").on("data", chunk => {
+          text += chunk;
+          const end = text.indexOf("\n\n");
+          if (end < 0) return;
+          res.pause().removeAllListeners("data");
+          resolve({ res, key: JSON.parse(text.slice(6, end)).key });
+        });
+      }).on("error", reject));
+      const flood = setInterval(() => fetch(origin + "/seen?1000000", { method: "POST", headers: { Origin: origin, "X-Handoff": stalled.key } }).catch(() => {}), 20);
+      await screen.waitForTimeout(3000);
+      await screen.goto(url);
+      await screen.locator("img").waitFor();
+      clearInterval(flood);
+      await screen.waitForTimeout(1000);
+      stalled.res.destroy();
+      process.report.reportOnSignal = false;
+      process.kill(process.pid, "SIGUSR2");
+    },
+  });
 });

@@ -107,11 +107,12 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     screencast = session && !lifetime.aborted && { page: target, viewer: out, session, show };
     if (!screencast) return session?.detach().catch(() => {});
     session.on("Page.screencastFrame", async ({ data, metadata, sessionId }) => {
+      const found = await fields();
       const out = screencast?.session === session && screencast.viewer;
       if (out !== viewer || out.writableEnded) return;
       const { width, height } = target.viewportSize() ?? { width: metadata.deviceWidth, height: metadata.deviceHeight };
       chrome = sessionId;
-      const frame = { width, height, fields: await fields(), key, seq: ++sent, frameWidth: metadata.deviceWidth, image: data };
+      const frame = { width, height, fields: found, key, seq: ++sent, frameWidth: metadata.deviceWidth, image: data };
       out.write("data: " + JSON.stringify(frame) + "\n\n");
     });
     await target.bringToFront();
