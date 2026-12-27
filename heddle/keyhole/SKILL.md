@@ -11,7 +11,7 @@ Use Keyhole when the person needs to use a page in your browser themselves. Cont
 
 Keep the original Node script, Chrome tab and Playwright page running. Use the Keyhole checkout on the machine that owns the tab. It needs Node 22+, the Tailscale CLI, Serve with HTTPS, and a phone on the same Tailscale account that can reach the temporary port. Heddle distributes this guide separately from the local checkout. If the helper or private connection is unavailable, explain which step needs attention and use the existing handoff channel.
 
-Identify the site's success condition before offering the link. Keyhole shares the whole tab and any popup or new tab it opens, on any site. The person can tap, swipe to scroll, touch and hold to drag, zoom and type. The agent process can see typed text, so for sign-in prefer a device approval or a passkey prompt where one exists.
+Identify the site's success condition before offering the link. Keyhole shares the whole tab and any popup or new tab it opens, on any site. The person can tap, swipe to scroll, touch and hold to drag, zoom and type. The phone shows the tab as Chrome paints it, up to 60 frames per second, and nothing is sent while the page is still. Chrome only streams a tab it is drawing, so when the phone connects Keyhole brings the shared tab to the front; in a visible Chrome window that switches tabs. The agent process can see typed text, so for sign-in prefer a device approval or a passkey prompt where one exists.
 
 ## Offer one private link
 
