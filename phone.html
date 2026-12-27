@@ -73,7 +73,7 @@
   }
   function disconnect() {
     events?.close();
-    events = frame = undefined;
+    events = frame = latest = undefined;
     view.style.opacity = 0.4;
     clearTimeout(lost);
     lost = undefined;
@@ -81,11 +81,11 @@
   async function draw() {
     drawing = true;
     while (latest) {
-      const next = JSON.parse(latest);
+      const next = JSON.parse(latest), stream = events;
       latest = undefined;
       const decoded = new Image();
       decoded.src = "data:image/jpeg;base64," + next.image;
-      if (!await decoded.decode().then(() => true, () => false) || !events) continue;
+      if (!await decoded.decode().then(() => true, () => false) || events !== stream) continue;
       frame = next;
       image.src = decoded.src;
       view.style.setProperty("--ratio", next.width / next.height);
