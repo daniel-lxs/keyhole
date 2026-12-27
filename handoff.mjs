@@ -8,42 +8,46 @@ import { promisify } from "node:util";
 
 const phone = readFileSync(new URL("phone.html", import.meta.url));
 const secret = () => randomBytes(32).toString("base64url");
+const unopened = 30 * 60_000, idle = 5 * 60_000;
 
-export async function handoff(control, onEvent, { showLink = url => console.log(url), signal } = {}) {
+export async function handoff(page, onEvent, { showLink = url => console.log(url), signal } = {}) {
   signal?.throwIfAborted();
-  const page = control.page?.() ?? control;
-  const origin = new URL(page.url()).origin;
   const stop = new AbortController();
   const lifetime = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
   const stopped = once(lifetime, "abort");
-  const complete = Promise.withResolvers();
-  const close = () => complete.resolve();
-  const cancel = () => stop.abort(new Error("Handoff disconnected."));
+  const ended = new Error("The session ended.");
+  const end = () => stop.abort(ended);
   const fail = error => stop.abort(error);
-  let timer, expires;
-  function deadline(ms) {
+  const interrupt = () => fail(new Error("Handoff interrupted."));
+  let timer, expires, expire;
+  function deadline(ms, action = end) {
     clearTimeout(timer);
     expires = Date.now() + ms;
-    timer = setTimeout(cancel, ms);
+    expire = action;
+    timer = setTimeout(action, ms);
   }
+  const pages = [];
+  const follow = p => {
+    pages.push(p);
+    p.on("popup", follow);
+  };
+  follow(page);
   function check() {
-    if (Date.now() >= expires) cancel();
+    page = pages.findLast(p => !p.isClosed());
+    if (!page || Date.now() >= expires) (page ? expire : end)();
     lifetime.throwIfAborted();
-    if (page.isClosed() || new URL(page.url()).origin !== origin) throw new Error("The browser left the expected page.");
   }
 
-  let host, login, viewer, target, frame, field;
-  let invite = secret(), revision = 0, sequence = 0;
-  const key = secret();
+  let host, login, viewer, key, frame;
+  const invite = secret();
   let pending, wake;
   async function receive(req, res) {
+    const from = key;
     let body = "";
     req.setEncoding("utf8");
     for await (const chunk of req) body += chunk;
-    const action = JSON.parse(body);
-    if (pending || action.sequence !== sequence + 1) return res.writeHead(409).end();
-    sequence++;
-    pending = { action, res };
+    if (from !== key || pending) return res.writeHead(409).end();
+    pending = { action: JSON.parse(body), res };
     wake?.();
   }
   const server = createServer((req, res) => {
@@ -55,15 +59,21 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
         h["x-forwarded-proto"] !== "https" || h["tailscale-user-login"] !== login) return res.writeHead(403).end();
     if (req.method === "GET" && req.url === "/") return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(phone);
     if (req.method !== "POST" || h.origin !== "https://" + host) return res.writeHead(403).end();
-    if (req.url === "/view" && invite && h["x-handoff"] === invite) {
-      invite = "";
+    if (req.url === "/view" && h["x-handoff"] === invite) {
+      viewer?.end(JSON.stringify({ moved: true }) + "\n");
+      viewer = res;
+      key = secret();
+      frame = undefined;
       clearTimeout(timer);
       expires = Infinity;
-      viewer = res;
-      wake?.();
-      res.once("close", cancel);
+      res.once("close", () => {
+        if (viewer !== res) return;
+        viewer = undefined;
+        if (!lifetime.aborted) deadline(idle);
+      });
       res.writeHead(200, { "Content-Type": "text/event-stream" });
-      return res.flushHeaders();
+      res.flushHeaders();
+      return wake?.();
     }
     if (req.url === "/event" && viewer && h["x-handoff"] === key) {
       return receive(req, res).catch(() => res.writeHead(400).end());
@@ -73,52 +83,42 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
 
   async function capture() {
     check();
-    const png = await target.screenshot({ scale: "css", timeout: 5000, signal: lifetime });
+    let png;
+    try {
+      png = await page.screenshot({ scale: "css", timeout: 5000, signal: lifetime });
+    } catch {
+      return lifetime.throwIfAborted();
+    }
     check();
     if (frame?.equals(png)) return;
-    const fields = await target.evaluate(root => {
-      const box = root.getBoundingClientRect();
+    const fields = await page.evaluate(() => {
       const selector = 'textarea, input:not([type]), input:is([type=text],[type=search],[type=email],[type=tel],[type=number],[type=password],[type=url]), [contenteditable]:not([contenteditable=false])';
-      return [root, ...root.querySelectorAll(selector)].filter(el => el.matches(selector) && !el.disabled && !el.readOnly).map(el => {
+      return [...document.querySelectorAll(selector)].filter(el => !el.disabled && !el.readOnly).map(el => {
         const rect = el.getBoundingClientRect();
-        return [rect.x - box.x, rect.y - box.y, rect.width, rect.height];
+        return [rect.x, rect.y, rect.width, rect.height];
       });
-    });
+    }).catch(() => []);
     check();
     frame = png;
-    viewer.write(JSON.stringify({ key, revision: ++revision, fields, png: png.toString("base64") }) + "\n");
+    viewer?.write(JSON.stringify({ key, fields, png: png.toString("base64") }) + "\n");
   }
 
-  async function apply(action) {
-    const { type, x, y, text } = action;
-    if (type === "click") {
-      await field?.dispose().catch(() => {});
-      field = undefined;
-      const box = await target.evaluate(el => {
-        const { width, height } = el.getBoundingClientRect();
-        return { width, height, left: el.clientLeft, top: el.clientTop, disabled: el.matches(":disabled") };
-      });
-      if (box.disabled || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= box.width || y >= box.height) return;
-      await capture();
-      if (action.revision !== revision) return;
-      check();
-      try {
-        await target.click({ position: { x: x - box.left, y: y - box.top }, noWaitAfter: true, timeout: 1500, signal: lifetime });
-      } catch (error) {
-        if (error.name === "TimeoutError") return;
-        throw error;
-      }
-      field = await target.evaluateHandle(root => {
-        const el = root.ownerDocument.activeElement;
-        return root.contains(el) && (el.isContentEditable || el.matches("input,textarea")) ? el : null;
-      }).catch(() => undefined);
+  async function apply({ type, x, y, dx, dy, text }) {
+    if (type === "click" && [x, y].every(Number.isFinite)) {
+      await page.mouse.click(x, y);
       return { type, x, y };
     }
-    if (type !== "input" || typeof text !== "string" || !field) return;
-    const focused = await target.evaluate((root, el) =>
-      el && root.contains(el) && el.ownerDocument.hasFocus() && el.ownerDocument.activeElement === el, field).catch(() => false);
-    if (!focused) return;
-    check();
+    if ((type === "scroll" || type === "drag") && [x, y, dx, dy].every(Number.isFinite)) {
+      await page.mouse.move(x, y);
+      if (type === "scroll") await page.mouse.wheel(dx, dy);
+      else {
+        await page.mouse.down();
+        await page.mouse.move(x + dx, y + dy, { steps: 20 });
+        await page.mouse.up();
+      }
+      return { type, x, y, dx, dy };
+    }
+    if (type !== "input" || typeof text !== "string" || !text) return;
     if (text === "\b" || text === "\n") await page.keyboard.press(text === "\b" ? "Backspace" : "Enter");
     else await page.keyboard.insertText(text);
     return { type, text };
@@ -130,16 +130,21 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
       if (viewer && !viewer.writableNeedDrain) {
         if (pending) {
           const { action, res } = pending;
-          const event = await apply(action);
+          let event;
+          try {
+            event = await apply(action);
+          } catch (error) {
+            if (!page.isClosed()) throw error;
+          }
           pending = undefined;
           res.writeHead(event ? 204 : 409).end();
           lifetime.throwIfAborted();
-          if (event) Promise.resolve(onEvent(event, close, lifetime)).catch(fail);
+          if (event) Promise.resolve(onEvent(event, lifetime)).catch(fail);
         }
         lifetime.throwIfAborted();
         await capture();
       }
-      if (!pending || viewer?.writableNeedDrain) {
+      if (!pending || !viewer || viewer.writableNeedDrain) {
         await new Promise(resolve => {
           const refresh = setTimeout(resolve, 250);
           wake = () => { clearTimeout(refresh); resolve(); };
@@ -156,16 +161,15 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
     for await (const line of lines) {
       if (line.trim() !== link) continue;
       check();
-      deadline(30 * 60_000);
-      await showLink(link + "#" + invite, lifetime, close);
+      deadline(unopened);
+      await showLink(link + "#" + invite, lifetime);
       return stopped;
     }
     throw new Error("Tailscale Serve did not start.");
   }
 
-  deadline(15_000);
+  deadline(15_000, () => fail(new Error("Tailscale Serve did not start in time.")));
   try {
-    target = control === page ? page.locator("html") : await control.elementHandle({ timeout: 5000, signal: lifetime });
     const { stdout } = await promisify(execFile)("tailscale", ["status", "--json"], { timeout: 5000, signal: lifetime });
     const status = JSON.parse(stdout);
     const name = status.Self?.DNSName?.replace(/\.$/, "");
@@ -179,13 +183,17 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
     const port = server.address().port;
     host = name + ":" + port;
     route = spawn("tailscale", ["serve", "--https=" + port, "http://127.0.0.1:" + port], { stdio: ["ignore", "pipe", "ignore"] });
-    exited = once(route, "close").then(cancel, cancel);
+    exited = once(route, "close").then(() => fail(new Error("Tailscale Serve stopped.")));
     process.on("exit", closeRoute);
-    for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.on(event, cancel);
-    await Promise.race([watch(), publish(), stopped, complete.promise]);
-    lifetime.throwIfAborted();
+    for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.on(event, interrupt);
+    try {
+      await Promise.race([watch(), publish(), stopped]);
+    } catch (error) {
+      if (!lifetime.aborted) throw error;
+    }
+    if (lifetime.reason !== ended) throw lifetime.reason;
   } finally {
-    cancel();
+    end();
     wake?.();
     clearTimeout(timer);
     viewer?.end();
@@ -194,8 +202,7 @@ export async function handoff(control, onEvent, { showLink = url => console.log(
     closeRoute();
     await exited;
     process.off("exit", closeRoute);
-    for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.off(event, cancel);
-    await field?.dispose().catch(() => {});
-    if (control !== page) await target?.dispose().catch(() => {});
+    for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.off(event, interrupt);
+    for (const p of pages) p.off("popup", follow);
   }
 }

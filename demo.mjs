@@ -5,16 +5,17 @@ const browser = await chromium.launch({ channel: "chrome" });
 try {
   const page = await browser.newPage({ viewport: { width: 390, height: 760 } });
   await page.goto("https://demo.playwright.dev/todomvc/");
-  const list = page.locator(".todoapp");
-  const input = list.getByPlaceholder("What needs to be done?");
+  const input = page.getByPlaceholder("What needs to be done?");
   await input.fill("Pick up coffee");
   await input.press("Enter");
-  console.log("Add tasks with Enter. Check them off, then clear the list to finish.");
-  await handoff(list, async (event, close) => {
+  console.log("Add tasks with Enter. Check them off, then clear the list.");
+  await handoff(page, async event => {
     console.log(event.type);
-    if (event.type === "click" && !await list.locator(".todo-list li").count()) close();
+    if (event.type === "click" && !await page.locator(".todo-list li").count()) {
+      console.log("The list is empty. Keep going if you like. The session closes after 5 minutes without a tap.");
+    }
   });
-  console.log("The list is empty. The agent closed the connection and resumed.");
+  console.log("You stopped using the session. The agent resumed.");
 } finally {
   await browser.close();
 }

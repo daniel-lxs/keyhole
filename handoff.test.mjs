@@ -1,130 +1,140 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { test } from "node:test";
+import { mock, test } from "node:test";
 import { chromium } from "playwright-core";
 import { handoff } from "./handoff.mjs";
+
+const routed = port => execFileSync("tailscale", ["serve", "status", "--json"], { encoding: "utf8" }).includes(":" + port);
 
 test("a cancelled request never offers a link", async () => {
   await assert.rejects(handoff(null, assert.fail, { signal: AbortSignal.abort(), showLink: assert.fail }), { name: "AbortError" });
 });
 
-test("only one viewer can edit the tab, and the agent controls when to stop", async t => {
+test("the session stays usable after the agent sees the result, and closes 5 minutes after the person leaves", async t => {
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
   const tab = await browser.newPage();
   const phone = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
   phone.setDefaultTimeout(6000);
   await tab.goto("https://www.selenium.dev/selenium/web/web-form.html");
-  const step = async (onEvent, showLink, target = tab) => {
-    let port;
-    try {
-      await handoff(target, onEvent, {
-        signal: AbortSignal.timeout(20_000),
-        showLink(url, signal, close) {
-          port = new URL(url).port;
-          return showLink(url, close);
-        },
-      });
-    } finally {
-      const routes = execFileSync("tailscale", ["serve", "status", "--json"], { encoding: "utf8" });
-      assert(port && !routes.includes(":" + port));
-    }
-  };
-  await assert.rejects(step(assert.fail, () => { throw Error("Delivery failed"); }), /Delivery failed/);
-  await step(assert.fail, (url, close) => {
-    close();
-    return new Promise(() => {});
-  });
-  const image = phone.locator("img");
-  await step(assert.fail, async (url, close) => {
-    await phone.goto(url);
-    const response = phone.waitForResponse(r => r.url().endsWith("/event"));
-    await image.tap();
-    assert.equal((await response).status(), 409);
-    assert(await image.isVisible());
-    close();
-  }, tab.getByLabel("Disabled input"));
-  await assert.rejects(step(assert.fail, async url => {
-    await phone.goto(url);
-    await image.waitFor();
-    await phone.goto("about:blank");
-  }), /disconnected/);
-
-  const input = tab.getByLabel("Text input");
-  const button = tab.getByRole("button", { name: "Submit" });
-  const receipt = tab.getByText("Received!");
-  const tap = async locator => {
-    const box = await locator.boundingBox(), view = await image.boundingBox();
-    const scale = view.width / tab.viewportSize().width;
-    await image.tap({ position: { x: (box.x + box.width / 2) * scale, y: (box.y + box.height / 2) * scale } });
-  };
-  const events = [];
-  const release = Promise.withResolvers();
-  await step(async (event, close) => {
-    events.push(event);
-    if (events.length === 1) await release.promise;
-    else if (event.type === "click") {
-      await receipt.waitFor({ timeout: 5000 });
-      release.resolve();
-      close();
-    }
-  }, async url => {
-    await phone.goto(url);
-    await image.waitFor();
-    const other = await browser.newPage();
-    const claim = other.waitForResponse(r => r.url().endsWith("/view"), { timeout: 5000 });
-    await other.goto(url);
-    assert.equal((await claim).status(), 403);
-    await other.close();
-
-    await tap(input);
-    await phone.keyboard.insertText("tea");
-    await phone.keyboard.press("Backspace");
-    await phone.keyboard.insertText("st");
-    await tab.waitForFunction(() => document.querySelector("#my-text-id").value === "test");
-
-    await phone.route("**/event", async route => {
-      await button.evaluate(el => { el.textContent = "Submit now"; });
-      await route.continue();
-    }, { times: 1 });
-    const stale = phone.waitForResponse(r => r.url().endsWith("/event"));
-    const before = await image.getAttribute("src");
-    await tap(button);
-    assert.equal((await stale).status(), 409);
-    assert.equal(await input.inputValue(), "test");
-    await phone.waitForFunction(src => document.images[0].src !== src, before);
-    await tap(button);
-  });
-  assert.deepEqual(events.map(e => e.type === "input" ? e.text : e.type), ["click", "tea", "\b", "st", "click"]);
-  assert(await receipt.isVisible());
-  await image.waitFor({ state: "hidden" });
-});
-
-test("the phone stays usable across taps until the agent closes", async t => {
-  const browser = await chromium.launch({ channel: "chrome" });
-  t.after(() => browser.close());
-  const tab = await browser.newPage();
-  const phone = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
-  await tab.goto("https://www.selenium.dev/selenium/web/web-form.html");
   const box = tab.getByRole("checkbox", { name: "Default checkbox" });
-  let clicks = 0;
-  await handoff(box, (event, close) => {
-    assert.equal(event.type, "click");
-    if (++clicks === 2) close();
+  const image = phone.locator("img");
+  const tap = async locator => {
+    const target = await locator.boundingBox(), view = await image.boundingBox();
+    const scale = view.width / tab.viewportSize().width;
+    await image.tap({ position: { x: (target.x + target.width / 2) * scale, y: (target.y + target.height / 2) * scale } });
+  };
+  const done = Promise.withResolvers();
+  let port;
+  const session = handoff(tab, async () => {
+    if (await box.isChecked()) done.resolve();
   }, {
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(30_000),
     async showLink(url) {
+      port = new URL(url).port;
       await phone.goto(url);
-      const image = phone.locator("img");
-      await image.waitFor({ timeout: 5000 });
-      const before = await image.getAttribute("src");
-      await image.tap({ timeout: 5000 });
-      await tab.waitForFunction(() => document.querySelector("#my-check-2").checked);
-      assert(await image.isVisible(), "the view disappeared after the first tap");
-      await phone.waitForFunction(src => document.images[0].naturalWidth && document.images[0].src !== src, before);
-      await image.tap({ timeout: 5000 });
+      await image.waitFor();
+      await tap(box);
     },
   });
-  assert.equal(clicks, 2);
-  assert(!await box.isChecked());
+  await done.promise;
+  const before = await image.getAttribute("src");
+  await phone.waitForFunction(src => document.images[0]?.src !== src, before);
+  await tap(box);
+  await tab.waitForFunction(() => !document.querySelector("#my-check-2").checked);
+
+  mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  t.after(() => mock.timers.reset());
+  const state = () => Promise.race([session.then(() => "closed"), new Promise(resolve => setTimeout(resolve, 1000, "open"))]);
+  mock.timers.tick(10 * 60_000);
+  assert.equal(await state(), "open");
+  await phone.goto("about:blank");
+  assert.equal(await state(), "open");
+  mock.timers.tick(5 * 60_000);
+  assert.equal(await state(), "closed");
+  assert(!routed(port));
+});
+
+test("the person can reconnect, type anywhere, scroll, drag and follow a new tab", async t => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  const tab = await browser.newPage({ viewport: { width: 390, height: 600 } });
+  const phone = await browser.newPage({ viewport: { width: 390, height: 760 }, isMobile: true, hasTouch: true });
+  phone.setDefaultTimeout(6000);
+  await tab.goto("https://www.selenium.dev/selenium/web/web-form.html");
+  const input = tab.getByLabel("Text input");
+  const image = phone.locator("img");
+  const tap = async (page, locator) => {
+    const target = await locator.boundingBox(), view = await image.boundingBox();
+    const scale = view.width / page.viewportSize().width;
+    await image.tap({ position: { x: (target.x + target.width / 2) * scale, y: (target.y + target.height / 2) * scale } });
+  };
+  const events = [];
+  const stop = new AbortController();
+  let port;
+  const session = handoff(tab, event => { events.push(event); }, {
+    signal: AbortSignal.any([stop.signal, AbortSignal.timeout(60_000)]),
+    async showLink(url) {
+      port = new URL(url).port;
+      await phone.goto(url);
+      await image.waitFor();
+      await phone.goto("about:blank");
+      await phone.goto(url);
+      await image.waitFor();
+
+      await tap(tab, input);
+      await phone.keyboard.insertText("tea");
+      await phone.keyboard.press("Backspace");
+      await phone.keyboard.insertText("st");
+      await tab.waitForFunction(() => document.querySelector("#my-text-id").value === "test");
+
+      await tab.evaluate(() => {
+        const link = document.createElement("a");
+        link.href = "https://example.com/";
+        link.target = "_blank";
+        link.textContent = "Open another site";
+        link.style = "position: fixed; top: 0; left: 0; font-size: 40px; background: white";
+        document.body.append(link);
+      });
+      const opened = tab.waitForEvent("popup");
+      await phone.waitForTimeout(500);
+      await tap(tab, tab.getByText("Open another site"));
+      const popup = await opened;
+      await popup.waitForLoadState();
+      await popup.evaluate(() => addEventListener("click", () => { window.tapped = true; }));
+      await phone.waitForTimeout(1000);
+      await tap(popup, popup.locator("body"));
+      await popup.waitForFunction(() => window.tapped);
+      await popup.close();
+      await phone.waitForTimeout(1000);
+      await tap(tab, input);
+      await phone.keyboard.insertText("!");
+      await tab.waitForFunction(() => document.querySelector("#my-text-id").value === "test!");
+
+      const cdp = await phone.context().newCDPSession(phone);
+      const swipe = async (from, to, hold = 0) => {
+        const view = await image.boundingBox(), scale = view.width / tab.viewportSize().width;
+        const at = ([x, y]) => [{ x: view.x + x * scale, y: view.y + y * scale }];
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
+        await phone.waitForTimeout(hold);
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: at(to) });
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      };
+      await swipe([195, 500], [195, 150]);
+      await tab.waitForFunction(() => scrollY > 100);
+
+      const range = tab.locator("input[type=range]");
+      await range.scrollIntoViewIfNeeded();
+      await phone.waitForTimeout(1000);
+      const box = await range.boundingBox();
+      await swipe([box.x + box.width / 2, box.y + box.height / 2], [box.x + box.width - 2, box.y + box.height / 2], 600);
+      await tab.waitForFunction(() => document.querySelector("input[type=range]").value === "10");
+      while (events.at(-1).type !== "drag") await phone.waitForTimeout(50);
+      stop.abort();
+    },
+  });
+  await assert.rejects(session, { name: "AbortError" });
+  assert(!routed(port));
+  await phone.getByText("This session is closed.").waitFor();
+  assert.deepEqual(events.map(e => e.type === "input" ? e.text : e.type), ["click", "tea", "\b", "st", "click", "click", "click", "!", "scroll", "drag"]);
 });
