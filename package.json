@@ -1,5 +1,5 @@
 {
-  "name": "browser-handoff",
+  "name": "keyhole",
   "private": true,
   "type": "module",
   "exports": "./handoff.mjs",

@@ -1,4 +1,4 @@
-# Browser handoff
+# Keyhole
 
 Share a live part of a Playwright tab with a phone. The phone shows only the selected area. Taps and typing act on the original tab, and the caller gets an event for each action. The view keeps updating until the caller closes the connection.
 
