@@ -58,9 +58,8 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     if (lifetime.aborted || Date.now() >= expires || !host || h.host !== host ||
         h["x-forwarded-proto"] !== "https" || h["tailscale-user-login"] !== login) return res.writeHead(403).end();
     if (req.method === "GET" && req.url === "/") return res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(phone);
-    if (req.method !== "POST" || h.origin !== "https://" + host) return res.writeHead(403).end();
-    if (req.url === "/view" && h["x-handoff"] === invite) {
-      viewer?.end(JSON.stringify({ moved: true }) + "\n");
+    if (req.method === "GET" && req.url === "/view?" + invite) {
+      viewer?.end("event: moved\ndata:\n\n");
       viewer = res;
       key = secret();
       frame = undefined;
@@ -75,6 +74,7 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
       res.flushHeaders();
       return wake?.();
     }
+    if (req.method !== "POST" || h.origin !== "https://" + host) return res.writeHead(403).end();
     if (req.url === "/event" && viewer && h["x-handoff"] === key) {
       return receive(req, res).catch(() => res.writeHead(400).end());
     }
@@ -100,7 +100,7 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     }).catch(() => []);
     check();
     frame = png;
-    viewer?.write(JSON.stringify({ key, fields, png: png.toString("base64") }) + "\n");
+    viewer?.write("data: " + JSON.stringify({ key, fields, png: png.toString("base64") }) + "\n\n");
   }
 
   async function apply({ type, x, y, dx, dy, text }) {
@@ -196,7 +196,7 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     end();
     wake?.();
     clearTimeout(timer);
-    viewer?.end();
+    viewer?.end("event: closed\ndata:\n\n");
     server.close();
     server.closeAllConnections();
     closeRoute();

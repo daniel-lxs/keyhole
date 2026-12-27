@@ -3,10 +3,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
-  body { margin: 0; font: 17px system-ui, sans-serif }
-  img { display: block; margin: auto; min-width: 44px; max-width: 100%; max-height: calc(100dvh - 60px); touch-action: pinch-zoom; user-select: none; -webkit-touch-callout: none }
-  textarea { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; font-size: 16px }
+  body { margin: 0; font: 17px system-ui, sans-serif; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
+  img { display: block; margin: auto; min-width: 44px; max-width: 100%; max-height: calc(100dvh - 60px); touch-action: pinch-zoom }
+  textarea { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; font-size: 16px; -webkit-user-select: text; user-select: text }
   button { display: block; margin: 8px 12px 0 auto; padding: 10px 16px; font: inherit }
+  [hidden] { display: none }
   p { margin: 40dvh 24px 0; text-align: center }
 </style>
 <img alt="" draggable="false">
@@ -19,15 +20,11 @@
   const invite = location.hash.slice(1) || sessionStorage.getItem("invite");
   sessionStorage.setItem("invite", invite);
   history.replaceState(null, "", "/");
-  let frame, stream, touch, queue = Promise.resolve();
-  const leave = () => stream?.abort();
-  addEventListener("pagehide", leave);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) leave(); });
-  const post = (path, key, body, signal) => fetch(path, { method: "POST", headers: { "X-Handoff": key }, body, signal });
+  let frame, events, lost, touch, ended, queue = Promise.resolve(), render = Promise.resolve();
   function send(action) {
     if (!frame) return;
     const { key } = frame, body = JSON.stringify(action);
-    queue = queue.then(() => post("/event", key, body)).catch(() => {});
+    queue = queue.then(() => fetch("/event", { method: "POST", headers: { "X-Handoff": key }, body })).catch(() => {});
   }
   function point(clientX, clientY) {
     const box = image.getBoundingClientRect(), scale = image.naturalWidth / box.width;
@@ -64,46 +61,54 @@
     if (text) send({ type: "input", text });
     keyboard.value = " ";
   };
-  async function view() {
-    stream = new AbortController();
-    const response = await post("/view", invite, undefined, stream.signal);
-    if (response.status === 403) return "closed";
-    if (!response.ok) return;
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    while (true) {
-      const part = await reader.read();
-      if (part.done) return "closed";
-      buffer += part.value;
-      let boundary;
-      while ((boundary = buffer.indexOf("\n")) >= 0) {
-        const next = JSON.parse(buffer.slice(0, boundary));
-        buffer = buffer.slice(boundary + 1);
-        if (next.moved) return "moved";
+  function finish(text) {
+    ended = true;
+    disconnect();
+    keyboard.blur();
+    image.remove();
+    button.remove();
+    if (text) notice.textContent = text;
+    notice.hidden = false;
+  }
+  function disconnect() {
+    events?.close();
+    events = frame = undefined;
+    image.style.opacity = 0.4;
+    clearTimeout(lost);
+    lost = undefined;
+  }
+  function connect() {
+    if (ended || events || document.hidden) return;
+    events = new EventSource("/view?" + invite);
+    events.onopen = () => {
+      clearTimeout(lost);
+      lost = undefined;
+    };
+    events.onmessage = message => {
+      render = render.then(async () => {
+        const next = JSON.parse(message.data);
         const decoded = new Image();
         decoded.src = "data:image/png;base64," + next.png;
         await decoded.decode();
+        if (!events) return;
         frame = next;
         image.src = decoded.src;
+        image.style.opacity = "";
         button.hidden = false;
-      }
-    }
+      }).catch(() => {});
+    };
+    events.addEventListener("moved", () => finish("This session is open on another screen."));
+    events.addEventListener("closed", () => finish());
+    events.onerror = () => {
+      frame = undefined;
+      image.style.opacity = 0.4;
+      if (events?.readyState === EventSource.CLOSED) finish();
+      else lost ??= setTimeout(finish, 60_000);
+    };
   }
-  let ending, since = Date.now();
-  while (!ending && Date.now() - since < 60_000) {
-    if (document.hidden) {
-      while (document.hidden) await new Promise(resolve => document.addEventListener("visibilitychange", resolve, { once: true }));
-      since = Date.now();
-    }
-    ending = await view().catch(() => {});
-    if (frame) since = Date.now();
-    frame = undefined;
-    if (!ending) await new Promise(resolve => setTimeout(resolve, 2000));
-  }
-  keyboard.blur();
-  image.remove();
-  button.remove();
-  if (ending === "moved") notice.textContent = "This session is open on another screen.";
-  notice.hidden = false;
+  document.addEventListener("visibilitychange", () => document.hidden ? disconnect() : connect());
+  addEventListener("pagehide", disconnect);
+  addEventListener("pageshow", connect);
+  connect();
 </script>
 </html>
