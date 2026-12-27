@@ -40,7 +40,7 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     lifetime.throwIfAborted();
   }
 
-  let host, login, viewer, key, frame;
+  let host, login, viewer, key, screencast;
   const invite = secret();
   let pending, wake;
   async function receive(req, res) {
@@ -64,7 +64,6 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
       viewer?.end("event: moved\ndata:\n\n");
       viewer = res;
       key = secret();
-      frame = undefined;
       clearTimeout(timer);
       expires = Infinity;
       res.once("close", () => {
@@ -83,26 +82,33 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     res.writeHead(403).end();
   });
 
-  async function capture() {
-    check();
-    let png;
-    try {
-      png = await page.screenshot({ scale: "css", timeout: 5000, signal: lifetime });
-    } catch {
-      return lifetime.throwIfAborted();
-    }
-    check();
-    if (frame?.equals(png)) return;
-    const fields = await page.evaluate(() => {
-      const selector = 'textarea, input:not([type]), input:is([type=text],[type=search],[type=email],[type=tel],[type=number],[type=password],[type=url]), [contenteditable]:not([contenteditable=false])';
-      return [...document.querySelectorAll(selector)].filter(el => !el.disabled && !el.readOnly).map(el => {
-        const rect = el.getBoundingClientRect();
-        return [rect.x, rect.y, rect.width, rect.height];
-      });
-    }).catch(() => []);
-    check();
-    frame = png;
-    viewer?.write("data: " + JSON.stringify({ key, fields, png: png.toString("base64") }) + "\n\n");
+  const view = () => page.evaluate(() => {
+    const selector = 'textarea, input:not([type]), input:is([type=text],[type=search],[type=email],[type=tel],[type=number],[type=password],[type=url]), [contenteditable]:not([contenteditable=false])';
+    const fields = [...document.querySelectorAll(selector)].filter(el => !el.disabled && !el.readOnly).map(el => {
+      const rect = el.getBoundingClientRect();
+      return [rect.x, rect.y, rect.width, rect.height];
+    });
+    return { width: innerWidth, height: innerHeight, fields };
+  }).catch(() => ({ fields: [] }));
+
+  async function cast() {
+    if (screencast?.page === page && screencast.viewer === viewer) return;
+    const old = screencast;
+    screencast = viewer && { page, viewer, session: await page.context().newCDPSession(page) };
+    old?.session.detach().catch(() => {});
+    if (!screencast) return;
+    const { session } = screencast;
+    session.on("Page.screencastFrame", async ({ data, metadata, sessionId }) => {
+      const out = screencast?.session === session && screencast.viewer;
+      if (out !== viewer || out.writableEnded) return;
+      const { deviceWidth, deviceHeight } = metadata;
+      const frame = { width: deviceWidth, height: deviceHeight, ...await view(), key, frameWidth: deviceWidth, image: data };
+      out.write("data: " + JSON.stringify(frame) + "\n\n");
+      const ack = () => session.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+      if (out.writableNeedDrain) out.once("drain", ack);
+      else ack();
+    });
+    await session.send("Page.startScreencast", { format: "jpeg", quality: 80 });
   }
 
   async function apply({ type, x, y, dx, dy, text }) {
@@ -129,24 +135,20 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
   async function watch() {
     while (true) {
       check();
-      if (viewer && !viewer.writableNeedDrain) {
-        if (pending) {
-          const { action, res } = pending;
-          let event;
-          try {
-            event = await apply(action);
-          } catch (error) {
-            if (!page.isClosed()) throw error;
-          }
-          pending = undefined;
-          res.writeHead(event ? 204 : 409).end();
-          lifetime.throwIfAborted();
-          if (event) Promise.resolve(onEvent(event, lifetime)).catch(fail);
+      await cast().catch(error => { if (!page.isClosed()) throw error; });
+      if (pending) {
+        const { action, res } = pending;
+        let event;
+        try {
+          event = await apply(action);
+        } catch (error) {
+          if (!page.isClosed()) throw error;
         }
+        pending = undefined;
+        res.writeHead(event ? 204 : 409).end();
         lifetime.throwIfAborted();
-        await capture();
-      }
-      if (!pending || !viewer || viewer.writableNeedDrain) {
+        if (event) Promise.resolve(onEvent(event, lifetime)).catch(fail);
+      } else {
         await new Promise(resolve => {
           const refresh = setTimeout(resolve, 250);
           wake = () => { clearTimeout(refresh); resolve(); };
@@ -208,5 +210,6 @@ export async function handoff(page, onEvent, { showLink = url => console.log(url
     sessions.delete(end);
     for (const event of ["SIGHUP", "SIGINT", "SIGTERM"]) process.off(event, interrupt);
     for (const p of pages) p.off("popup", follow);
+    screencast?.session.detach().catch(() => {});
   }
 }

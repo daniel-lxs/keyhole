@@ -21,7 +21,7 @@ test("the session stays usable after the agent sees the result, and closes 2 min
   const image = phone.locator("img");
   const tap = async locator => {
     const target = await locator.boundingBox(), view = await image.boundingBox();
-    const scale = view.width / tab.viewportSize().width;
+    const scale = view.width / await image.evaluate(i => i.naturalWidth);
     await image.tap({ position: { x: (target.x + target.width / 2) * scale, y: (target.y + target.height / 2) * scale } });
   };
   const done = Promise.withResolvers();
@@ -86,7 +86,7 @@ test("the person can reconnect, type anywhere, scroll, drag and follow a new tab
   const image = phone.locator("img");
   const tap = async (page, locator) => {
     const target = await locator.boundingBox(), view = await image.boundingBox();
-    const scale = view.width / page.viewportSize().width;
+    const scale = view.width / await image.evaluate(i => i.naturalWidth);
     await image.tap({ position: { x: (target.x + target.width / 2) * scale, y: (target.y + target.height / 2) * scale } });
   };
   const events = [];
@@ -133,7 +133,7 @@ test("the person can reconnect, type anywhere, scroll, drag and follow a new tab
 
       const cdp = await phone.context().newCDPSession(phone);
       const swipe = async (from, to, hold = 0) => {
-        const view = await image.boundingBox(), scale = view.width / tab.viewportSize().width;
+        const view = await image.boundingBox(), scale = view.width / await image.evaluate(i => i.naturalWidth);
         const at = ([x, y]) => [{ x: view.x + x * scale, y: view.y + y * scale }];
         await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: at(from) });
         await phone.waitForTimeout(hold);
